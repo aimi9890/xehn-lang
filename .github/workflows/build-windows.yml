@@ -1,0 +1,39 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build xehn.exe
+        shell: pwsh
+        run: |
+          go install github.com/akavel/rsrc@latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $rsrc = Join-Path (go env GOPATH) 'bin\rsrc.exe'
+          & $rsrc -manifest app.manifest -ico logo.ico -o rsrc_windows_amd64.syso -arch amd64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-s -w -H windowsgui -X main.windowsGUIBuild=1' -o xehn.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xehn-windows-amd64
+          path: xehn.exe
+          if-no-files-found: error
