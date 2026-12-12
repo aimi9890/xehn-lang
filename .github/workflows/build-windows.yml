@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build Windows portable package
 
 on:
   workflow_dispatch:
@@ -16,24 +16,68 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build xehn.exe
+      - name: Install Windows resource compiler
         shell: pwsh
         run: |
           go install github.com/akavel/rsrc@latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $rsrc = Join-Path (go env GOPATH) 'bin\rsrc.exe'
-          & $rsrc -manifest app.manifest -ico logo.ico -o rsrc_windows_amd64.syso -arch amd64
+      - name: Download and verify Mihomo core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.33/mihomo-windows-amd64-v1.19.33.zip'
+          $expected = '6ab2180875f9f6fff8b19386d760daec257f66b45f72b3afc650634272fa837a'
+          Invoke-WebRequest -Uri $url -OutFile mihomo.zip
+          $actual = (Get-FileHash -LiteralPath mihomo.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Mihomo ZIP SHA-256 mismatch: $actual" }
+          Expand-Archive -LiteralPath mihomo.zip -DestinationPath mihomo-unpacked
+          $source = 'mihomo-unpacked/mihomo-windows-amd64.exe'
+          if (-not (Test-Path -LiteralPath $source)) { throw 'Mihomo executable missing from ZIP' }
+          New-Item -ItemType Directory -Force -Path core | Out-Null
+          Copy-Item -LiteralPath $source -Destination 'core/mihomo.exe'
+          & 'core/mihomo.exe' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $env:GOOS = 'windows'
-          $env:GOARCH = 'amd64'
-          $env:CGO_ENABLED = '0'
-          go build -trimpath -ldflags '-s -w -H windowsgui -X main.windowsGUIBuild=1' -o xehn.exe .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download and verify geo databases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'xehn-build' }
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/MetaCubeX/meta-rules-dat/releases/tags/latest' -Headers $headers
+          foreach ($name in @('geosite.dat', 'geoip.metadb')) {
+            $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            if ($null -eq $asset -or -not $asset.digest -or -not $asset.digest.StartsWith('sha256:')) {
+              throw "Missing SHA-256 digest for $name"
+            }
+            $path = Join-Path core $name
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $path
+            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $expected = $asset.digest.Substring(7).ToLowerInvariant()
+            if ($actual -ne $expected) { throw "$name SHA-256 mismatch: $actual" }
+          }
+
+      - name: Build and package portable XEHN
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./pack.ps1 -Version '1.1.66'
+          foreach ($path in @(
+            'dist/XEHN/xehn.exe',
+            'dist/XEHN/core/mihomo.exe',
+            'dist/XEHN/core/geosite.dat',
+            'dist/XEHN/core/geoip.metadb',
+            'dist/XEHN/README.txt',
+            'dist/XEHN/THIRD_PARTY_NOTICES.md',
+            'dist/XEHN/licenses/GPL-3.0.txt'
+          )) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "Portable package missing $path" }
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: xehn-windows-amd64
-          path: xehn.exe
+          path: dist/XEHN/
           if-no-files-found: error
